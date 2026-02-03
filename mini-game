@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tap Road 3D</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1a1a1a;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        #score-container {
+            margin-top: 50px;
+            font-size: 4rem;
+            font-weight: 800;
+            color: rgba(255, 255, 255, 0.9);
+            text-shadow: 0 4px 10px rgba(0,0,0,0.5);
+            transition: transform 0.1s;
+        }
+
+        #start-screen, #game-over-screen {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            pointer-events: auto;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 40px;
+            border-radius: 20px;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.1);
+            box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+        }
+
+        h1 {
+            color: #fff;
+            margin: 0 0 10px 0;
+            font-size: 2.5rem;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            background: linear-gradient(45deg, #ff00cc, #3333ff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        p {
+            color: #aaa;
+            font-size: 1.2rem;
+            margin-bottom: 30px;
+        }
+
+        button {
+            background: linear-gradient(45deg, #ff00cc, #3333ff);
+            border: none;
+            padding: 15px 40px;
+            color: white;
+            font-size: 1.2rem;
+            font-weight: bold;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            box-shadow: 0 5px 15px rgba(51, 51, 255, 0.4);
+        }
+
+        button:hover {
+            transform: scale(1.05);
+            box-shadow: 0 8px 20px rgba(51, 51, 255, 0.6);
+        }
+
+        button:active {
+            transform: scale(0.95);
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+    <!-- Three.js Library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <!-- 3D Canvas Container is created by Three.js automatically -->
+
+    <div id="ui-layer">
+        <div id="score-container">0</div>
+        
+        <div id="start-screen">
+            <h1>Tap Road</h1>
+            <p>Tap to switch direction. Don't fall!</p>
+            <button id="start-btn">PLAY</button>
+        </div>
+
+        <div id="game-over-screen" class="hidden">
+            <h1>Game Over</h1>
+            <p>Score: <span id="final-score">0</span></p>
+            <button id="restart-btn">TRY AGAIN</button>
+        </div>
+    </div>
+
+    <script>
+        // --- Game Configuration ---
+        const CONFIG = {
+            ballRadius: 0.5,
+            ballSpeed: 0.15, // Units per frame
+            roadWidth: 2,
+            roadLength: 2, // Segment length
+            cameraOffset: { x: -5, y: 7, z: -5 },
+            colors: {
+                background: 0x1a1a2e,
+                light: 0xffffff,
+                ball: 0xff00cc,
+                roadTop: 0x4a4a8a,
+                roadSide: 0x2a2a4a
+            }
+        };
+
+        // --- Global Variables ---
+        let scene, camera, renderer;
+        let ball;
+        let roadParts = [];
+        let score = 0;
+        let isPlaying = false;
+        let isGameOver = false;
+        let direction = 'x'; // 'x' or 'z'
+        let currentRoadLimit = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
+        let lastRoadPos = { x: 0, y: 0, z: 0 };
+        
+        // UI Elements
+        const scoreEl = document.getElementById('score-container');
+        const startScreen = document.getElementById('start-screen');
+        const gameOverScreen = document.getElementById('game-over-screen');
+        const finalScoreEl = document.getElementById('final-score');
+        const startBtn = document.getElementById('start-btn');
+        const restartBtn = document.getElementById('restart-btn');
+
+        // --- Initialization ---
+        function init() {
+            // Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(CONFIG.colors.background);
+            scene.fog = new THREE.Fog(CONFIG.colors.background, 10, 30);
+
+            // Camera Setup
+            const aspect = window.innerWidth / window.innerHeight;
+            // Orthographic camera gives that classic arcade isometric look
+            const d = 10;
+            camera = new THREE.OrthographicCamera(-d * aspect, d * aspect, d, -d, 1, 1000);
+            
+            // Renderer Setup
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(10, 20, 10);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            dirLight.shadow.camera.left = -20;
+            dirLight.shadow.camera.right = 20;
+            dirLight.shadow.camera.top = 20;
+            dirLight.shadow.camera.bottom = -20;
+            scene.add(dirLight);
+
+            // Initial Object Creation
+            createBall();
+            resetGame();
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize, false);
+            // Mouse/Touch input handled on window to catch clicks anywhere
+            window.addEventListener('mousedown', handleInput);
+            window.addEventListener('touchstart', handleInput, {passive: false});
+            
+            // Buttons
+            startBtn.addEventListener('click', (e) => {
+                e.stopPropagation(); // Prevent immediate input trigger
+                startGame();
+            });
+            restartBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                resetGame();
+                startGame();
+            });
+
+            // Start Loop
+            animate();
+        }
+
+        function createBall() {
+            const geometry = new THREE.SphereGeometry(CONFIG.ballRadius, 32, 32);
+            const material = new THREE.MeshPhongMaterial({ 
+                color: CONFIG.colors.ball,
+                emissive: 0xaa0088,
+                emissiveIntensity: 0.4,
+                shininess: 100
+            });
+            ball = new THREE.Mesh(geometry, material);
+            ball.castShadow = true;
+            scene.add(ball);
+        }
+
+        function createRoadSegment(x, z, width, length, isStart = false) {
+            const height = 1;
+            const geometry = new THREE.BoxGeometry(width, height, length);
+            
+            // Simple material for performance
+            const material = new THREE.MeshLambertMaterial({ 
+                color: isStart ? 0x666666 : CONFIG.colors.roadTop 
+            });
+
+            const mesh = new THREE.Mesh(geometry, material);
+            // Center the box geometry
+            mesh.position.set(x, -height / 2, z); 
+            mesh.receiveShadow = true;
+            
+            scene.add(mesh);
+            roadParts.push(mesh);
+
+            // Return bounds for collision logic
+            return {
+                mesh: mesh,
+                minX: x - width/2,
+                maxX: x + width/2,
+                minZ: z - length/2,
+                maxZ: z + length/2
+            };
+        }
+
+        function generateNextRoadPart() {
+            const roll = Math.random();
+            const segmentLength = CONFIG.roadLength;
+            
+            let x = lastRoadPos.x;
+            let z = lastRoadPos.z;
+
+            // 50/50 chance to go X or Z, but keep moving away from start
+            // Logic: The previous block ended at center + length/2.
+            // New block center needs to align.
+            
+            if (roll < 0.5) {
+                // Go +X
+                x += segmentLength; 
+            } else {
+                // Go -Z (Up on screen roughly)
+                z -= segmentLength;
+            }
+
+            // Adjust position based on previous direction to ensure corner connection looks okay-ish
+            // Actually simpler algorithm for ZigZag:
+            // Just place a block adjacent to the previous one.
+            
+            // Improved generation:
+            // Previous block center was lastRoadPos.
+            // If we go X, new X is old X + 1, new Z is old Z.
+            // If we go Z, new X is old X, new Z is old Z - 1.
+            // Size is fixed.
+
+            // Let's refine for a smooth look using unit sizes
+            // Assuming square blocks for simplicity first, or rectangles
+            // Let's use squares for the "road" logic to be easiest.
+            
+            // Re-logic:
+            // Move anchor point
+            if (roll < 0.5) { // Right
+                lastRoadPos.x += CONFIG.roadWidth; 
+            } else { // Forward (visually up-left)
+                lastRoadPos.z -= CONFIG.roadWidth;
+            }
+
+            // Create visual mesh
+            createRoadSegment(lastRoadPos.x, lastRoadPos.z, CONFIG.roadWidth, CONFIG.roadWidth);
+        }
+
+        function generateStartPlatform() {
+            // Create a starting runway
+            for(let i=0; i<5; i++) {
+                let z = -i * CONFIG.roadWidth;
+                createRoadSegment(0, z, CONFIG.roadWidth, CONFIG.roadWidth, true);
+            }
+            lastRoadPos = { x: 0, y: 0, z: -4 * CONFIG.roadWidth };
+            
+            // Pre-generate some road ahead
+            for(let i=0; i<20; i++) {
+                generateNextRoadPart();
+            }
+        }
+
+        function resetGame() {
+            isPlaying = false;
+            isGameOver = false;
+            score = 0;
+            scoreEl.textContent = score;
+            direction = 'z'; // Start moving "forward"
+
+            // Reset Ball
+            ball.position.set(0, CONFIG.ballRadius, 0);
+            ball.rotation.set(0,0,0);
+            
+            // Clear Road
+            roadParts.forEach(mesh => scene.remove(mesh));
+            roadParts = [];
+            
+            // Setup Initial State
+            generateStartPlatform();
+            updateCamera();
+
+            // UI
+            startScreen.classList.remove('hidden');
+            gameOverScreen.classList.add('hidden');
+            scoreEl.classList.add('hidden');
+        }
+
+        function startGame() {
+            isPlaying = true;
+            isGameOver = false;
+            startScreen.classList.add('hidden');
+            scoreEl.classList.remove('hidden');
+        }
+
+        function gameOver() {
+            isPlaying = false;
+            isGameOver = true;
+            finalScoreEl.textContent = score;
+            gameOverScreen.classList.remove('hidden');
+            scoreEl.classList.add('hidden');
+        }
+
+        function handleInput(e) {
+            if (e.type === 'touchstart') e.preventDefault(); // prevent scroll
+            if (!isPlaying || isGameOver) return;
+
+            // Toggle direction
+            if (direction === 'x') {
+                direction = 'z';
+            } else {
+                direction = 'x';
+            }
+            
+            // Bump score slightly for rhythm (optional, keeps game engaging)
+            score++;
+            scoreEl.textContent = score;
+        }
+
+        function onWindowResize() {
+            const aspect = window.innerWidth / window.innerHeight;
+            const d = 10;
+            camera.left = -d * aspect;
+            camera.right = d * aspect;
+            camera.top = d;
+            camera.bottom = -d;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function updateCamera() {
+            // Isometric view setup
+            camera.position.set(
+                ball.position.x + 10, 
+                ball.position.y + 10, 
+                ball.position.z + 10
+            );
+            camera.lookAt(ball.position);
+        }
+
+        // --- Physics & Logic ---
+        function checkCollision() {
+            // Simple Raycast downwards from ball center
+            const raycaster = new THREE.Raycaster();
+            const down = new THREE.Vector3(0, -1, 0);
+            raycaster.set(ball.position, down);
+
+            const intersects = raycaster.intersectObjects(roadParts);
+
+            if (intersects.length > 0) {
+                // We are on a road
+                return true;
+            }
+            return false;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (isPlaying && !isGameOver) {
+                // Move Ball
+                if (direction === 'x') {
+                    ball.position.x += CONFIG.ballSpeed;
+                    ball.rotation.z -= 0.1; // Roll effect
+                } else {
+                    ball.position.z -= CONFIG.ballSpeed;
+                    ball.rotation.x -= 0.1; // Roll effect
+                }
+
+                // Check if fallen
+                if (!checkCollision()) {
+                    // Allow a tiny margin of error or visual drop effect
+                    if (ball.position.y > -5) {
+                        ball.position.y -= 0.5; // Fall animation
+                    } else {
+                        gameOver();
+                    }
+                } else {
+                    // Generate more road as we go
+                    const distToLast = Math.abs(ball.position.x - lastRoadPos.x) + Math.abs(ball.position.z - lastRoadPos.z);
+                    if (distToLast < 20) {
+                        generateNextRoadPart();
+                        
+                        // Cleanup old road to save memory
+                        if (roadParts.length > 60) {
+                            const oldPart = roadParts.shift();
+                            scene.remove(oldPart);
+                            // Dispose geometry/material to prevent memory leaks
+                            oldPart.geometry.dispose();
+                            oldPart.material.dispose();
+                        }
+                    }
+                }
+
+                updateCamera();
+            } else if (isGameOver) {
+                // Allow ball to keep falling if it was falling
+                if (ball.position.y > -20) {
+                    ball.position.y -= 0.5;
+                }
+            } else {
+                // Idle animation
+                updateCamera();
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Start initialization
+        window.onload = init;
+
+    </script>
+</body>
+</html>
